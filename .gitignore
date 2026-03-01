@@ -1,0 +1,25 @@
+# Environment
+venv/
+.env
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+
+# ChromaDB local storage
+chroma_db/
+
+# HuggingFace model cache
+.cache/
+
+# IDE
+.vscode/
+.idea/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Data (optional - uncomment if data files are large)
+# data/chunks/
