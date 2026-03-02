@@ -37,6 +37,7 @@ class Settings:
     CURRICULUM_PATH: str = os.getenv("CURRICULUM_PATH", "./data/curriculum.json")
     CHUNKS_PATH: str = os.getenv("CHUNKS_PATH", "./data/chunks.json")
     LO_EXCEL_PATH: str = os.getenv("LO_EXCEL_PATH", "./data/LOs.xlsx")
+    TEST_LO_EXCEL_PATH: str = os.getenv("TEST_LO_EXCEL_PATH", "./data/test_lo.xlsx")
 
 
 # Singleton instance — import this everywhere
