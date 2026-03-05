@@ -1,44 +1,36 @@
 """
-Configuration module.
-Loads environment variables from .env file and provides them
-as a centralized config object for the entire application.
-
-Uses GROQ as LLM provider (free tier) and HuggingFace for embeddings.
+Application configuration via environment variables.
 """
 
 import os
 from dotenv import load_dotenv
 
-# Load variables from .env file into the environment
 load_dotenv()
 
 
 class Settings:
-    """Application settings loaded from environment variables."""
+    """Centralized settings loaded from .env"""
 
-    # ── Groq LLM ──
+    # Groq
     GROQ_API_KEY: str = os.getenv("GROQ_API_KEY")
+    GROQ_MODEL: str = os.getenv("GROQ_MODEL", "llama-3.3-70b-versatile")
+    GROQ_TEMPERATURE: float = float(os.getenv("GROQ_TEMPERATURE", "0.3"))
 
-    # Primary model: powerful, best for reasoning & generation
-    LLM_MODEL_PRIMARY: str = os.getenv("LLM_MODEL_PRIMARY", "llama-3.3-70b-versatile")
-
-    # Secondary model: fast, good for simple tasks (greeting, classification)
-    LLM_MODEL_FAST: str = os.getenv("LLM_MODEL_FAST", "llama-3.1-8b-instant")
-
-    # ── HuggingFace Embeddings ──
-    # This model runs locally — no API key needed, completely free
-    EMBEDDING_MODEL: str = os.getenv("EMBEDDING_MODEL", "all-MiniLM-L6-v2")
-
-    # ── ChromaDB ──
+    # ChromaDB
     CHROMA_PERSIST_DIR: str = os.getenv("CHROMA_PERSIST_DIR", "./chroma_db")
-    CHROMA_COLLECTION_NAME: str = os.getenv("CHROMA_COLLECTION_NAME", "book_chunks")
-
-    # ── Data Paths ──
-    CURRICULUM_PATH: str = os.getenv("CURRICULUM_PATH", "./data/curriculum.json")
+    EMBEDDING_MODEL: str = os.getenv(
+        "EMBEDDING_MODEL", "sentence-transformers/all-MiniLM-L6-v2"
+    )
+    LLM_MODEL_PRIMARY = "llama-3.3-70b-versatile"
+    LLM_MODEL_FAST = "llama-3.1-8b-instant"
+    # Data paths
     CHUNKS_PATH: str = os.getenv("CHUNKS_PATH", "./data/chunks.json")
-    LO_EXCEL_PATH: str = os.getenv("LO_EXCEL_PATH", "./data/LOs.xlsx")
+    LO_EXCEL_PATH: str = os.getenv("LO_EXCEL_PATH", "./data/LO.xlsx")
     TEST_LO_EXCEL_PATH: str = os.getenv("TEST_LO_EXCEL_PATH", "./data/test_lo.xlsx")
+    CURRICULUM_PATH: str = os.getenv("CURRICULUM_PATH", "./data/curriculum.json")
+
+    # Retriever
+    RETRIEVER_TOP_K: int = int(os.getenv("RETRIEVER_TOP_K", "5"))
 
 
-# Singleton instance — import this everywhere
 settings = Settings()

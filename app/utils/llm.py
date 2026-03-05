@@ -1,27 +1,31 @@
 """
-LLM initialization utility.
-Creates and returns configured Groq LLM instances and HuggingFace embeddings.
+LLM & Embeddings — Single source of truth for all AI model access.
 
-Groq provides FREE access to Llama 3 models.
-HuggingFace embeddings run locally — zero API cost.
+Provides:
+  1. get_llm()        → Returns a ChatGroq instance (for direct LangChain use)
+  2. get_embeddings() → Returns HuggingFace embeddings (for ChromaDB)
+  3. LLMService       → High-level wrapper with chat history support (for graph nodes)
 """
 
 from langchain_groq import ChatGroq
 from langchain_huggingface import HuggingFaceEmbeddings
+from langchain_core.messages import HumanMessage, AIMessage, SystemMessage
+
 from app.config import settings
 
+
+# ─────────────────────────────────────────────
+# 1. RAW LLM INSTANCES (for LangChain pipelines)
+# ─────────────────────────────────────────────
 
 def get_llm(model: str = "primary", temperature: float = 0.3) -> ChatGroq:
     """
     Returns a configured ChatGroq LLM instance.
 
     Args:
-        model: Which model to use.
-               "primary" → llama-3.3-70b-versatile (powerful, for reasoning)
+        model: "primary" → llama-3.3-70b-versatile (powerful, for reasoning)
                "fast"    → llama-3.1-8b-instant (quick, for simple tasks)
-        temperature: Controls randomness. Lower = more deterministic.
-                     0.3 is good for structured tasks like assessment generation.
-                     0.7 is better for creative tasks like greeting responses.
+        temperature: Controls randomness (0.3 = structured, 0.7 = creative)
 
     Returns:
         ChatGroq instance ready to use.
@@ -38,14 +42,17 @@ def get_llm(model: str = "primary", temperature: float = 0.3) -> ChatGroq:
     )
 
 
+# ─────────────────────────────────────────────
+# 2. EMBEDDINGS (for ChromaDB vector search)
+# ─────────────────────────────────────────────
+
 def get_embeddings() -> HuggingFaceEmbeddings:
     """
     Returns a HuggingFace embedding model instance.
 
-    Uses 'all-MiniLM-L6-v2' by default:
+    Uses 'all-MiniLM-L6-v2':
     - Runs 100% locally (no API calls, no cost)
     - 384-dimensional vectors
-    - Excellent for semantic search
     - ~80MB model, downloaded once and cached
 
     Returns:
@@ -53,6 +60,71 @@ def get_embeddings() -> HuggingFaceEmbeddings:
     """
     return HuggingFaceEmbeddings(
         model_name=settings.EMBEDDING_MODEL,
-        model_kwargs={"device": "cpu"},  # Use "cuda" if you have a GPU
-        encode_kwargs={"normalize_embeddings": True},  # Better for cosine similarity
+        model_kwargs={"device": "cpu"},
+        encode_kwargs={"normalize_embeddings": True},
     )
+
+
+# ─────────────────────────────────────────────
+# 3. LLM SERVICE (high-level wrapper for graph nodes)
+# ─────────────────────────────────────────────
+
+class LLMService:
+    """
+    High-level wrapper around Groq LLM for the assessment agent.
+    Supports system prompts + chat history for stateful conversations.
+    """
+
+    def __init__(self):
+        if not settings.GROQ_API_KEY:
+            raise ValueError(
+                "GROQ_API_KEY not set. Add it to your .env file."
+            )
+
+        # Use the primary model for conversation
+        self.llm = get_llm(model="primary", temperature=0.3)
+
+    def invoke(
+        self,
+        system_prompt: str,
+        user_message: str,
+        chat_history: list[dict] | None = None,
+    ) -> str:
+        """
+        Send a prompt to Groq and return the response text.
+
+        Parameters
+        ----------
+        system_prompt : str
+            The system instruction that sets the agent's behavior.
+        user_message : str
+            The current user message.
+        chat_history : list[dict], optional
+            Previous messages [{"role": "user"|"assistant", "content": "..."}]
+
+        Returns
+        -------
+        str
+            The LLM's response text.
+        """
+        messages = [SystemMessage(content=system_prompt)]
+
+        # Add conversation history (last 20 messages to stay within context)
+        if chat_history:
+            recent = chat_history[-20:]
+            for msg in recent:
+                if msg["role"] == "user":
+                    messages.append(HumanMessage(content=msg["content"]))
+                elif msg["role"] == "assistant":
+                    messages.append(AIMessage(content=msg["content"]))
+
+        messages.append(HumanMessage(content=user_message))
+
+        response = self.llm.invoke(messages)
+        return response.content
+
+
+# ─────��───────────────────────────────────────
+# SINGLETON — Import this directly in graph nodes
+# ─────────────────────────────────────────────
+llm_service = LLMService()
