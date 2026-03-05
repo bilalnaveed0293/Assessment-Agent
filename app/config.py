@@ -1,11 +1,14 @@
 """
-Application configuration via environment variables.
+Centralized configuration loaded from .env file.
 """
 
 import os
 from dotenv import load_dotenv
 
-load_dotenv()
+# ── Load .env ──
+BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+dotenv_path = os.path.join(BASE_DIR, ".env")
+load_dotenv(dotenv_path)
 
 
 class Settings:
@@ -18,11 +21,13 @@ class Settings:
 
     # ChromaDB
     CHROMA_PERSIST_DIR: str = os.getenv("CHROMA_PERSIST_DIR", "./chroma_db")
+    CHROMA_COLLECTION_NAME: str = os.getenv("CHROMA_COLLECTION_NAME", "book_chunks")  # <-- ADD THIS
     EMBEDDING_MODEL: str = os.getenv(
         "EMBEDDING_MODEL", "sentence-transformers/all-MiniLM-L6-v2"
     )
     LLM_MODEL_PRIMARY = "llama-3.3-70b-versatile"
     LLM_MODEL_FAST = "llama-3.1-8b-instant"
+
     # Data paths
     CHUNKS_PATH: str = os.getenv("CHUNKS_PATH", "./data/chunks.json")
     LO_EXCEL_PATH: str = os.getenv("LO_EXCEL_PATH", "./data/LO.xlsx")

@@ -142,7 +142,7 @@ def topic_analysis_node(state: ConversationState) -> dict:
         chat_history=state.get("messages", []),
     )
 
-    # Use LLM to also extract structured matches
+    # Extract structured matches from curriculum
     matched = _match_los_to_input(teacher_input)
 
     return {
@@ -182,7 +182,7 @@ Respond naturally and confirm the selection."""
         chat_history=state.get("messages", []),
     )
 
-    # For now, if teacher confirms, use all identified LOs
+    # Extract which LOs teacher confirmed
     selected = _extract_selected_los(teacher_input, identified)
 
     return {
@@ -215,12 +215,15 @@ def content_retrieval_node(state: ConversationState) -> dict:
     for lo in selected_los:
         # Search for relevant chunks
         query = f"{lo.get('description', '')} {lo.get('subdomain', '')}"
-        chunks = retriever_service.search(query, k=5)
+        results = retriever_service.search(query, k=5)
 
+        # 🐛 FIX 2: retriever_service.search() returns list[dict] with keys
+        #   "content", "metadata", "relevance_score"
+        # NOT LangChain Document objects. Access via dict keys, not attributes.
         chunk_text = "\n\n---\n\n".join(
-            [doc.page_content for doc in chunks]
+            [r["content"] for r in results]
         )
-        chunk_ids = [doc.metadata.get("chunk_id", "unknown") for doc in chunks]
+        chunk_ids = [r["metadata"].get("chunk_id", "unknown") for r in results]
 
         # Generate summary
         summary_prompt = CONTENT_SUMMARY_PROMPT.format(
@@ -362,52 +365,64 @@ def generate_assessment_node(state: ConversationState) -> dict:
 # ─────────────────────────── Helper Functions ───────────────────────────
 
 def _match_los_to_input(teacher_input: str) -> list[dict]:
-    """Match teacher's topic description to curriculum LOs using keyword/semantic matching."""
-    curriculum = curriculum_service.get_curriculum()
+    """
+    Match teacher's topic description to curriculum LOs using keyword matching.
+
+    🐛 FIX 1: The old code called curriculum_service.get_curriculum() which
+    DOES NOT EXIST. The actual CurriculumService stores data in:
+      - curriculum_service.domains  (dict: domain_name → {"subdomains": {sub_name → {"learning_outcomes": [...]}}})
+      - Each LO has keys: "lo_code", "lo_description" (NOT "code", "description")
+    """
     teacher_lower = teacher_input.lower()
     matched = []
 
-    for domain in curriculum.get("domains", []):
-        domain_name = domain.get("name", "")
-        for subdomain in domain.get("subdomains", []):
-            subdomain_name = subdomain.get("name", "")
+    # Words to ignore in matching
+    stop_words = {
+        "want", "create", "assessment", "about", "with", "from", "have",
+        "been", "this", "that", "these", "those", "students", "student",
+        "topic", "topics", "need", "help", "make", "please", "would",
+        "like", "some", "good", "last", "weak", "they", "were", "also",
+    }
+
+    teacher_words = [
+        w for w in teacher_lower.split()
+        if len(w) > 3 and w not in stop_words
+    ]
+
+    if not teacher_words:
+        return matched
+
+    # Iterate over the ACTUAL curriculum_service.domains structure
+    for domain_name, domain_data in curriculum_service.domains.items():
+        for sub_name, sub_data in domain_data["subdomains"].items():
             matching_los = []
 
-            for lo in subdomain.get("learning_outcomes", []):
-                lo_desc = lo.get("description", "").lower()
-                lo_code = lo.get("code", "")
+            for lo in sub_data["learning_outcomes"]:
+                lo_desc = lo.get("lo_description", "").lower()
+                lo_code = lo.get("lo_code", "")
 
-                # Simple keyword matching — check if any teacher words appear in LO
-                teacher_words = [
-                    w for w in teacher_lower.split()
-                    if len(w) > 3 and w not in {"want", "create", "assessment", "about", "with", "from", "have", "been", "this", "that", "these", "those", "students", "student", "topic", "topics"}
-                ]
+                # Check if any teacher words match the LO description
+                desc_match = any(word in lo_desc for word in teacher_words)
 
-                if any(word in lo_desc for word in teacher_words):
-                    matching_los.append({
+                # Check domain name match
+                domain_match = any(word in domain_name.lower() for word in teacher_words)
+
+                # Check subdomain name match
+                sub_match = any(word in sub_name.lower() for word in teacher_words)
+
+                if desc_match or domain_match or sub_match:
+                    lo_entry = {
                         "code": lo_code,
-                        "description": lo.get("description", ""),
-                    })
-
-                # Also check subdomain/domain name match
-                if any(word in domain_name.lower() for word in teacher_words):
-                    if lo not in matching_los:
-                        matching_los.append({
-                            "code": lo_code,
-                            "description": lo.get("description", ""),
-                        })
-
-                if any(word in subdomain_name.lower() for word in teacher_words):
-                    if lo not in matching_los:
-                        matching_los.append({
-                            "code": lo_code,
-                            "description": lo.get("description", ""),
-                        })
+                        "description": lo.get("lo_description", ""),
+                    }
+                    # Avoid duplicates
+                    if lo_entry not in matching_los:
+                        matching_los.append(lo_entry)
 
             if matching_los:
                 matched.append({
                     "domain": domain_name,
-                    "subdomain": subdomain_name,
+                    "subdomain": sub_name,
                     "los": matching_los,
                 })
 
@@ -420,7 +435,8 @@ def _extract_selected_los(teacher_input: str, identified: list[dict]) -> list[di
     selected = []
 
     # If teacher confirms all
-    confirm_words = ["all", "yes", "confirm", "okay", "ok", "approved", "accept", "agree", "good", "perfect", "go ahead", "proceed", "looks good"]
+    confirm_words = ["all", "yes", "confirm", "okay", "ok", "approved", "accept",
+                     "agree", "good", "perfect", "go ahead", "proceed", "looks good"]
     if any(word in teacher_lower for word in confirm_words):
         for domain_group in identified:
             for lo in domain_group.get("los", []):
