@@ -4,9 +4,10 @@ LLM & Embeddings — Single source of truth for all AI model access.
 Provides:
   1. get_llm()        → Returns a ChatGroq instance (for direct LangChain use)
   2. get_embeddings() → Returns HuggingFace embeddings (for ChromaDB)
-  3. LLMService       → High-level wrapper with chat history support (for graph nodes)
+  3. LLMService       → High-level wrapper with chat history support + retry logic
 """
 
+import time
 from langchain_groq import ChatGroq
 from langchain_huggingface import HuggingFaceEmbeddings
 from langchain_core.messages import HumanMessage, AIMessage, SystemMessage
@@ -73,7 +74,11 @@ class LLMService:
     """
     High-level wrapper around Groq LLM for the assessment agent.
     Supports system prompts + chat history for stateful conversations.
+    Includes retry logic for Groq rate limits with fallback to fast model.
     """
+
+    MAX_RETRIES = 3
+    RETRY_DELAY = 2  # seconds (multiplied by attempt number)
 
     def __init__(self):
         if not settings.GROQ_API_KEY:
@@ -81,8 +86,10 @@ class LLMService:
                 "GROQ_API_KEY not set. Add it to your .env file."
             )
 
-        # Use the primary model for conversation
+        # Primary model for main reasoning
         self.llm = get_llm(model="primary", temperature=0.3)
+        # Fallback model for when primary is rate-limited
+        self.llm_fast = get_llm(model="fast", temperature=0.3)
 
     def invoke(
         self,
@@ -92,6 +99,7 @@ class LLMService:
     ) -> str:
         """
         Send a prompt to Groq and return the response text.
+        Includes retry logic with fallback to faster model on rate limits.
 
         Parameters
         ----------
@@ -113,18 +121,47 @@ class LLMService:
         if chat_history:
             recent = chat_history[-20:]
             for msg in recent:
-                if msg["role"] == "user":
-                    messages.append(HumanMessage(content=msg["content"]))
-                elif msg["role"] == "assistant":
-                    messages.append(AIMessage(content=msg["content"]))
+                role = msg.get("role", "")
+                content = msg.get("content", "")
+                if role == "user":
+                    messages.append(HumanMessage(content=content))
+                elif role == "assistant":
+                    messages.append(AIMessage(content=content))
 
         messages.append(HumanMessage(content=user_message))
 
-        response = self.llm.invoke(messages)
-        return response.content
+        # Try primary model with retries
+        for attempt in range(self.MAX_RETRIES):
+            try:
+                response = self.llm.invoke(messages)
+                return response.content
+            except Exception as e:
+                error_str = str(e).lower()
+                if "rate_limit" in error_str or "429" in error_str:
+                    wait_time = self.RETRY_DELAY * (attempt + 1)
+                    print(
+                        f"[LLM] Rate limited (attempt {attempt + 1}/{self.MAX_RETRIES}). "
+                        f"Waiting {wait_time}s..."
+                    )
+                    time.sleep(wait_time)
+                else:
+                    print(f"[LLM] Error on primary model: {e}")
+                    break  # Non-rate-limit error, skip to fallback
+
+        # Fallback to fast model
+        try:
+            print("[LLM] Falling back to fast model...")
+            response = self.llm_fast.invoke(messages)
+            return response.content
+        except Exception as e:
+            print(f"[LLM] Fast model also failed: {e}")
+            return (
+                "I'm experiencing some technical difficulties right now. "
+                "Please try again in a moment."
+            )
 
 
-# ─────��───────────────────────────────────────
+# ─────────────────────────────────────────────
 # SINGLETON — Import this directly in graph nodes
 # ─────────────────────────────────────────────
 llm_service = LLMService()

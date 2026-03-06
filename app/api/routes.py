@@ -4,10 +4,9 @@ API Routes — the /answer endpoint that drives the entire conversation.
 Flow per request:
   1. Receive teacher's message + session_id
   2. Load or create session
-  3. Determine which graph node to enter based on phase + input
-  4. Invoke the LangGraph
-  5. Save updated state
-  6. Return response
+  3. Build state, invoke graph (router dispatches to correct node)
+  4. Save updated state
+  5. Return response
 """
 
 from fastapi import APIRouter, HTTPException
@@ -18,7 +17,6 @@ from app.services.session import session_manager
 from app.services.curriculum import curriculum_service
 from app.services.retriever import retriever_service
 from app.graph.builder import assessment_graph
-from app.graph.edges import route_conversation
 
 router = APIRouter()
 
@@ -35,9 +33,9 @@ async def answer(request: AnswerRequest):
     Main conversation endpoint.
 
     The teacher sends a message. The agent:
-    1. Identifies the current conversation phase
-    2. Processes the message through the appropriate LangGraph node
-    3. Returns the response and updated phase
+    1. Loads/creates session
+    2. Invokes the LangGraph (router node dispatches to correct handler)
+    3. Returns the response with updated phase
     """
     try:
         # ── Get or create session ──
@@ -52,24 +50,19 @@ async def answer(request: AnswerRequest):
         if state.get("phase") == "completed":
             return AnswerResponse(
                 session_id=session_id,
-                response="This assessment session is already completed. The generated assessment was:\n\n"
-                         + state.get("generated_assessment", "No assessment found."),
+                response=(
+                    "This assessment session is already completed. "
+                    "The generated assessment was:\n\n"
+                    + state.get("generated_assessment", "No assessment found.")
+                ),
                 phase="completed",
                 session_active=False,
             )
 
-        # ── Set the teacher's input ──
-        state["teacher_input"] = request.question
-
-        # ── Determine entry node based on current phase + input ──
-        current_phase = state.get("phase", "greeting")
-        next_node = route_conversation(state)
-
-        # ── Build the input state for the graph ──
-        # We need to invoke the correct node based on routing
+        # ── Build graph input from current session state + new teacher message ──
         graph_input = ConversationState(
             session_id=session_id,
-            phase=current_phase,
+            phase=state.get("phase", "greeting"),
             messages=state.get("messages", []),
             teacher_input=request.question,
             assistant_response="",
@@ -85,7 +78,6 @@ async def answer(request: AnswerRequest):
         )
 
         # ── Invoke the graph ──
-        # The graph's conditional edges will route to the correct node
         result = assessment_graph.invoke(graph_input)
 
         # ── Update session with results ──
@@ -96,7 +88,7 @@ async def answer(request: AnswerRequest):
 
         return AnswerResponse(
             session_id=session_id,
-            response=result.get("assistant_response", "I'm sorry, I couldn't process that."),
+            response=result.get("assistant_response", "I'm sorry, something went wrong."),
             phase=result.get("phase", "unknown"),
             session_active=is_active,
         )
