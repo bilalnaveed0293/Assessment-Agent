@@ -1,15 +1,12 @@
 """
 Graph Builder — constructs the LangGraph StateGraph.
 
-ARCHITECTURE FIX (Phase 5):
-  The old graph used set_entry_point("greeting"), which meant EVERY
-  API call always started at the greeting node — even if the session
-  was in the middle of content_retrieval or assessment generation.
+ARCHITECTURE (Phase 5 fix):
+  Router node as entry point. Reads state["phase"] and dispatches
+  to the correct handler node. Each handler runs one step and exits.
 
-  The fix: a thin "router" node as the entry point that reads
-  state["phase"] and dispatches to the correct handler node.
-  Each handler runs one step and exits (→ END), and the API
-  persists state between calls via session_manager.
+  Special case: lo_selection with selected_los chains directly
+  into content_retrieval (no extra round-trip needed).
 """
 
 from langgraph.graph import StateGraph, END
@@ -32,8 +29,7 @@ from app.graph.nodes import (
 def _router_node(state: ConversationState) -> dict:
     """
     Thin pass-through node used as the graph entry point.
-    Does NOT modify state — exists so conditional edges can
-    route from it to the correct handler based on phase.
+    Does NOT modify state.
     """
     return {}
 
@@ -41,7 +37,6 @@ def _router_node(state: ConversationState) -> dict:
 def _route_from_entry(state: ConversationState) -> str:
     """
     Determine which node to go to based on current phase + teacher input.
-    Called as a conditional edge from the router node.
     """
     phase = state.get("phase", "greeting")
     teacher_input = (state.get("teacher_input", "") or "").lower().strip()
@@ -65,7 +60,8 @@ def _route_from_entry(state: ConversationState) -> str:
     if phase == "present_los":
         return "lo_selection"
 
-    # ── Phase: LO Selection (teacher confirmed, retrieve content) ──
+    # ── Phase: LO Selection ──
+    # Teacher already confirmed LOs → skip straight to content retrieval
     if phase == "lo_selection":
         if state.get("selected_los"):
             return "content_retrieval"
@@ -90,7 +86,7 @@ def _route_from_entry(state: ConversationState) -> str:
             return "refine_content"
         return "refine_content"
 
-    # ── Phase: Refine Content (loop back to content retrieval) ──
+    # ── Phase: Refine Content ──
     if phase == "refine_content":
         return "content_retrieval"
 
@@ -98,8 +94,18 @@ def _route_from_entry(state: ConversationState) -> str:
     if phase == "completed":
         return END
 
-    # Default fallback
     return "greeting"
+
+
+def _route_after_lo_selection(state: ConversationState) -> str:
+    """
+    After lo_selection_node runs:
+    - If LOs were selected → chain directly to content_retrieval
+    - If no LOs selected → END (wait for more input)
+    """
+    if state.get("selected_los"):
+        return "content_retrieval"
+    return END
 
 
 # ──────────────────────────────────────────────
@@ -110,15 +116,10 @@ def build_graph() -> StateGraph:
     """
     Build and compile the assessment agent conversation graph.
 
-    Architecture:
-        router → (conditional) → greeting / topic_analysis / lo_selection /
-                                  content_retrieval / refine_content /
-                                  generate_assessment → END
-
-    Every invocation starts at "router", which reads the phase from state
-    and routes to the correct handler node. Each handler node returns
-    to END (one step per API call), and the updated state is saved
-    in the session for the next request.
+    Key design:
+      - router → dispatches to correct node based on phase
+      - lo_selection → chains to content_retrieval (no extra round-trip)
+      - All other nodes → END (one step per API call)
     """
     graph = StateGraph(ConversationState)
 
@@ -134,7 +135,7 @@ def build_graph() -> StateGraph:
     # ── Entry point is always the router ──
     graph.set_entry_point("router")
 
-    # ── Router routes to the correct node based on phase ──
+    # ── Router dispatches based on phase ──
     graph.add_conditional_edges(
         "router",
         _route_from_entry,
@@ -149,10 +150,20 @@ def build_graph() -> StateGraph:
         },
     )
 
-    # ── All handler nodes end after one step ──
+    # ── Most nodes end after one step ──
     graph.add_edge("greeting", END)
     graph.add_edge("topic_analysis", END)
-    graph.add_edge("lo_selection", END)
+
+    # ── LO Selection chains to content retrieval if LOs were selected ──
+    graph.add_conditional_edges(
+        "lo_selection",
+        _route_after_lo_selection,
+        {
+            "content_retrieval": "content_retrieval",
+            END: END,
+        },
+    )
+
     graph.add_edge("content_retrieval", END)
     graph.add_edge("refine_content", END)
     graph.add_edge("generate_assessment", END)

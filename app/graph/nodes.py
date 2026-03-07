@@ -185,6 +185,10 @@ Respond naturally and confirm the selection."""
     # Extract which LOs teacher confirmed
     selected = _extract_selected_los(teacher_input, identified)
 
+    # If LOs were selected, set phase so content_retrieval knows to proceed
+    # If no LOs selected, stay in lo_selection phase
+    new_phase = "lo_selection" if selected else "lo_selection"
+
     return {
         "assistant_response": response,
         "messages": [
@@ -192,7 +196,7 @@ Respond naturally and confirm the selection."""
             {"role": "assistant", "content": response},
         ],
         "selected_los": selected,
-        "phase": "lo_selection",
+        "phase": new_phase,
     }
 
 
